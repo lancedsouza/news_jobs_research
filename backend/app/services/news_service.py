@@ -257,7 +257,6 @@
 #     except Exception as e:
 #         print(f"⚠️ Redis error, falling back: {e}")
 #         return fetch_raw_news(query, HR_REQUIRED_TERMS)
-
 import os
 import json
 import redis
@@ -275,16 +274,18 @@ DEALS_IPO_CACHE_KEY = "corporate_deals_ipo_rss_v3"
 HR_LEADERSHIP_CACHE_KEY = "corporate_hr_leadership_rss_v3"
 
 BLOCKED_KEYWORDS = {
-    "ipl", "cricket", "pcb", "bcci", "football", "fifa", "nba", "nfl", "tennis",
-    "box office", "actor", "actress", "film", "movie", "singer", "concert",
-    "celebrity", "bollywood", "hollywood", "horoscope", "recipe", "murder", "arrested"
+    "ipl", "cricket", "pcb", "bcci", "football", "fifa", "premier league", "nba",
+    "nfl", "nhl", "mlb", "tennis", "golf", "f1", "formula 1", "olympics",
+    "box office", "actor", "actress", "film", "movie", "singer", "album", "concert",
+    "celebrity", "bollywood", "hollywood", "horoscope", "recipe", "murder",
+    "arrested", "sexual assault", "high court", "supreme court", "plane collide",
+    "air india crash", "palm oil"
 }
 
 
 def fetch_google_news_rss(query: str, limit: int = 12) -> list[dict]:
-    """Fetches real-time global corporate news from Google News RSS without API limits."""
+    """Fetches real-time global corporate news from Google News RSS without API rate limits."""
     encoded_query = quote_plus(query)
-    # gl=US & ceid=US:en gives clean global English business coverage without local noise
     rss_url = f"https://news.google.com/rss/search?q={encoded_query}&hl=en-US&gl=US&ceid=US:en"
 
     try:
@@ -327,7 +328,7 @@ def fetch_google_news_rss(query: str, limit: int = 12) -> list[dict]:
 
 
 def get_corporate_news():
-    """Left Feed: Global M&A, IPOs, Buyouts, and Corporate Deals."""
+    """Left Feed (/api/v1/corporate): Global M&A, IPOs, Buyouts, and Corporate Deals."""
     query = (
         '("merger" OR "acquisition" OR "acquires" OR "IPO" OR "initial public offering" '
         'OR "files for IPO" OR "buyout" OR "spin-off") '
@@ -340,7 +341,7 @@ def get_corporate_news():
 
         articles = fetch_google_news_rss(query)
         if articles:
-            redis_client.setex(DEALS_IPO_CACHE_KEY, 1800, json.dumps(articles))  # 30-min cache
+            redis_client.setex(DEALS_IPO_CACHE_KEY, 1800, json.dumps(articles))
         return articles
     except Exception as e:
         print(f"⚠️ Redis fallback: {e}")
@@ -348,7 +349,7 @@ def get_corporate_news():
 
 
 def get_market_news():
-    """Right Feed: Global Corporate HR, C-Suite Moves, Layoffs, and Restructuring."""
+    """Right Feed (/api/v1/news): Global Corporate HR, C-Suite Moves, Layoffs, and Restructuring."""
     query = (
         '("appointed CEO" OR "appointed CFO" OR "appointed CHRO" OR "steps down" '
         'OR "retires" OR "layoffs" OR "job cuts" OR "workforce reduction" OR "restructuring") '
