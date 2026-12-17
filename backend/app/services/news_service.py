@@ -272,8 +272,8 @@ load_dotenv()
 REDIS_URL = os.getenv("REDIS_URL", "redis://localhost:6379")
 redis_client = redis.Redis.from_url(REDIS_URL, decode_responses=True)
 
-DEALS_IPO_CACHE_KEY = "top500_corporate_intel_v5"
-HR_MARKET_CACHE_KEY = "top500_corporate_hr_v5"
+DEALS_IPO_CACHE_KEY = "top500_corporate_intel_v6"
+HR_MARKET_CACHE_KEY = "top500_corporate_hr_v6"
 
 BASE_DIR = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 COMPANIES_FILE = os.path.join(BASE_DIR, "data", "top_500_companies.json")
@@ -351,7 +351,9 @@ def fetch_google_news_rss(query: str, tag_label: str, limit: int = 12) -> list[d
             if any(bad in lower_title for bad in BLOCKED_KEYWORDS):
                 continue
 
-            match = COMPANY_PATTERN.search(clean_title)
+            # Match Top 500 company across both headline and description
+            search_text = f"{clean_title} {raw_desc}"
+            match = COMPANY_PATTERN.search(search_text)
             if not match:
                 continue
 
@@ -381,42 +383,73 @@ def fetch_google_news_rss(query: str, tag_label: str, limit: int = 12) -> list[d
 
 def get_corporate_news():
     """Left Feed: Top 500 M&A, IPOs, Acquisitions & Strategic Deals."""
-    query = (
-        '("merger" OR "acquisition" OR "acquires" OR "IPO" OR "initial public offering" '
-        'OR "buyout" OR "joint venture" OR "spin-off") '
-        '-cricket -IPL -football -movie -actor -celebrity -sports'
-    )
+    queries = [
+        "merger OR acquisition OR acquires OR buyout when:7d -sports -cricket -movie",
+        'IPO OR "initial public offering" OR "joint venture" OR "spin-off" when:7d -sports -cricket'
+    ]
+
     try:
         cached = redis_client.get(DEALS_IPO_CACHE_KEY)
         if cached:
-            return json.loads(cached)
-
-        articles = fetch_google_news_rss(query, tag_label="M&A / IPO")
-        if articles:
-            redis_client.setex(DEALS_IPO_CACHE_KEY, 1800, json.dumps(articles))
-        return articles
+            data = json.loads(cached)
+            if data:
+                return data
     except Exception as e:
-        print(f"⚠️ Redis fallback: {e}")
-        return fetch_google_news_rss(query, tag_label="M&A / IPO")
+        print(f"⚠️ Redis read fallback: {e}")
+
+    combined = []
+    seen = set()
+
+    for q in queries:
+        for item in fetch_google_news_rss(q, tag_label="M&A / IPO", limit=15):
+            title_key = item["title"].lower()
+            if title_key not in seen:
+                seen.add(title_key)
+                combined.append(item)
+
+    results = combined[:12]
+
+    try:
+        if results:
+            redis_client.setex(DEALS_IPO_CACHE_KEY, 1800, json.dumps(results))
+    except Exception as e:
+        print(f"⚠️ Redis write fallback: {e}")
+
+    return results
 
 
 def get_market_news():
     """Right Feed: Top 500 Corporate News, HR, C-Suite Moves, Layoffs & Hiring."""
-    query = (
-        '("layoffs" OR "job cuts" OR "workforce" OR "hiring" OR "restructuring" '
-        'OR "appointed CEO" OR "appointed CFO" OR "appointed CHRO" OR "steps down" '
-        'OR "retires" OR "return to office" OR "expansion" OR "leadership") '
-        '-cricket -IPL -football -coach -player -movie -celebrity -sports'
-    )
+    queries = [
+        'layoffs OR "job cuts" OR workforce OR hiring OR restructuring when:7d -sports -cricket',
+        '"appointed CEO" OR "appointed CFO" OR "appointed CHRO" OR "steps down" OR retires when:7d -sports -cricket'
+    ]
+
     try:
         cached = redis_client.get(HR_MARKET_CACHE_KEY)
         if cached:
-            return json.loads(cached)
-
-        articles = fetch_google_news_rss(query, tag_label="Corporate & HR")
-        if articles:
-            redis_client.setex(HR_MARKET_CACHE_KEY, 1800, json.dumps(articles))
-        return articles
+            data = json.loads(cached)
+            if data:
+                return data
     except Exception as e:
-        print(f"⚠️ Redis fallback: {e}")
-        return fetch_google_news_rss(query, tag_label="Corporate & HR")
+        print(f"⚠️ Redis read fallback: {e}")
+
+    combined = []
+    seen = set()
+
+    for q in queries:
+        for item in fetch_google_news_rss(q, tag_label="Corporate & HR", limit=15):
+            title_key = item["title"].lower()
+            if title_key not in seen:
+                seen.add(title_key)
+                combined.append(item)
+
+    results = combined[:12]
+
+    try:
+        if results:
+            redis_client.setex(HR_MARKET_CACHE_KEY, 1800, json.dumps(results))
+    except Exception as e:
+        print(f"⚠️ Redis write fallback: {e}")
+
+    return results
