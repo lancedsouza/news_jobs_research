@@ -258,7 +258,9 @@
 #         print(f"⚠️ Redis error, falling back: {e}")
 #         return fetch_raw_news(query, HR_REQUIRED_TERMS)
 import os
+import re
 import json
+import html
 import redis
 import requests
 import xml.etree.ElementTree as ET
@@ -270,21 +272,48 @@ load_dotenv()
 REDIS_URL = os.getenv("REDIS_URL", "redis://localhost:6379")
 redis_client = redis.Redis.from_url(REDIS_URL, decode_responses=True)
 
-DEALS_IPO_CACHE_KEY = "corporate_deals_ipo_rss_v3"
-HR_LEADERSHIP_CACHE_KEY = "corporate_hr_leadership_rss_v3"
+DEALS_IPO_CACHE_KEY = "top500_corporate_intel_v4"
+HR_MARKET_CACHE_KEY = "top500_market_insights_v4"
+
+# Load Top 500 company names
+BASE_DIR = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+COMPANIES_FILE = os.path.join(BASE_DIR, "data", "top_500_companies.json")
+
+def load_top_500() -> list[str]:
+    try:
+        with open(COMPANIES_FILE, "r", encoding="utf-8") as f:
+            return [name.strip().lower() for name in json.load(f) if name.strip()]
+    except Exception as e:
+        print(f"⚠️ Could not load top_500_companies.json: {e}")
+        return [
+            "amazon", "walmart", "apple", "microsoft", "alphabet", "google",
+            "nvidia", "meta", "ibm", "jpmorgan", "shell", "toyota", "samsung",
+            "reliance", "tata", "tcs", "infosys", "hdfc bank", "wipro", "citi"
+        ]
+
+TOP_500_LIST = load_top_500()
+
+# Pre-compile a word-boundary regex so "meta" doesn't match "metal"
+COMPANY_PATTERN = re.compile(
+    r"\b(" + "|".join(re.escape(c) for c in TOP_500_LIST) + r")\b",
+    re.IGNORECASE
+)
 
 BLOCKED_KEYWORDS = {
-    "ipl", "cricket", "pcb", "bcci", "football", "fifa", "premier league", "nba",
-    "nfl", "nhl", "mlb", "tennis", "golf", "f1", "formula 1", "olympics",
-    "box office", "actor", "actress", "film", "movie", "singer", "album", "concert",
-    "celebrity", "bollywood", "hollywood", "horoscope", "recipe", "murder",
-    "arrested", "sexual assault", "high court", "supreme court", "plane collide",
-    "air india crash", "palm oil"
+    "ipl", "cricket", "football", "fifa", "nba", "nfl", "tennis",
+    "movie", "actor", "actress", "bollywood", "hollywood", "celebrity",
+    "horoscope", "recipe", "murder", "epstein", "trump vetoes"
 }
 
 
-def fetch_google_news_rss(query: str, limit: int = 12) -> list[dict]:
-    """Fetches real-time global corporate news from Google News RSS without API rate limits."""
+def clean_html_summary(raw_html: str) -> str:
+    """Strips HTML tags from RSS description to produce a clean card subtitle."""
+    text = re.sub(r"<[^>]+>", " ", html.unescape(raw_html or ""))
+    text = re.sub(r"\s+", " ", text).strip()
+    return text[:140] + ("..." if len(text) > 140 else "")
+
+
+def fetch_google_news_rss(query: str, limit: int = 10) -> list[dict]:
     encoded_query = quote_plus(query)
     rss_url = f"https://news.google.com/rss/search?q={encoded_query}&hl=en-US&gl=US&ceid=US:en"
 
@@ -299,22 +328,32 @@ def fetch_google_news_rss(query: str, limit: int = 12) -> list[dict]:
             raw_title = item.findtext("title") or ""
             link = item.findtext("link") or ""
             pub_date = item.findtext("pubDate") or ""
+            raw_desc = item.findtext("description") or ""
             source_el = item.find("source")
             source_name = source_el.text if source_el is not None else "Corporate Wire"
 
-            # Google News titles end with " - Source Name"; strip duplicate suffix
             clean_title = raw_title.rsplit(" - ", 1)[0].strip()
             lower_title = clean_title.lower()
 
+            # 1. Block sports, entertainment, and political noise
             if any(bad in lower_title for bad in BLOCKED_KEYWORDS):
                 continue
+
+            # 2. Keep ONLY news mentioning a Top 500 company
+            if not COMPANY_PATTERN.search(clean_title):
+                continue
+
+            # 3. Build clean 2-line summary (fallback to source name if RSS description repeats title)
+            summary = clean_html_summary(raw_desc)
+            if not summary or summary.lower().startswith(clean_title[:25].lower()):
+                summary = f"Reported by {source_name}"
 
             articles.append({
                 "title": clean_title,
                 "url": link,
                 "publishedAt": pub_date,
                 "source": {"name": source_name},
-                "description": ""
+                "description": summary
             })
 
             if len(articles) >= limit:
@@ -328,11 +367,10 @@ def fetch_google_news_rss(query: str, limit: int = 12) -> list[dict]:
 
 
 def get_corporate_news():
-    """Left Feed (/api/v1/corporate): Global M&A, IPOs, Buyouts, and Corporate Deals."""
+    """Corporate Intelligence: Top 500 M&A, IPOs, Acquisitions, and Strategic Deals."""
     query = (
-        '("merger" OR "acquisition" OR "acquires" OR "IPO" OR "initial public offering" '
-        'OR "files for IPO" OR "buyout" OR "spin-off") '
-        '-cricket -IPL -football -NBA -movie -actor -celebrity -sports'
+        '("merger" OR "acquisition" OR "acquires" OR "IPO" OR "buyout" OR "deal" OR "spin-off") '
+        '-cricket -IPL -football -movie -actor -celebrity -sports'
     )
     try:
         cached = redis_client.get(DEALS_IPO_CACHE_KEY)
@@ -349,20 +387,20 @@ def get_corporate_news():
 
 
 def get_market_news():
-    """Right Feed (/api/v1/news): Global Corporate HR, C-Suite Moves, Layoffs, and Restructuring."""
+    """Market Insights: Top 500 Workforce, Layoffs, C-Suite Moves & Restructuring."""
     query = (
-        '("appointed CEO" OR "appointed CFO" OR "appointed CHRO" OR "steps down" '
-        'OR "retires" OR "layoffs" OR "job cuts" OR "workforce reduction" OR "restructuring") '
-        '-cricket -IPL -football -coach -player -actor -celebrity -sports'
+        '("layoffs" OR "job cuts" OR "workforce" OR "reshuffle" OR "appointed CEO" '
+        'OR "steps down" OR "retires" OR "restructuring" OR "hiring") '
+        '-cricket -IPL -football -coach -player -movie -celebrity -sports'
     )
     try:
-        cached = redis_client.get(HR_LEADERSHIP_CACHE_KEY)
+        cached = redis_client.get(HR_MARKET_CACHE_KEY)
         if cached:
             return json.loads(cached)
 
         articles = fetch_google_news_rss(query)
         if articles:
-            redis_client.setex(HR_LEADERSHIP_CACHE_KEY, 1800, json.dumps(articles))
+            redis_client.setex(HR_MARKET_CACHE_KEY, 1800, json.dumps(articles))
         return articles
     except Exception as e:
         print(f"⚠️ Redis fallback: {e}")
